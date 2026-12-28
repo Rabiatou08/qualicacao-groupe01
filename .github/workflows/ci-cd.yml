@@ -2,10 +2,12 @@ name: ci-cd
 on:
   push:
     branches: [main]
+    tags: ["v*.*.*"]
   pull_request:
     branches: [main]
 
-permissions: write-all
+permissions:
+  contents: read
 
 jobs:
   qualite:
@@ -17,30 +19,52 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: ruff check .
-      - run: python -m pytest -q || true
+      - run: python -m pytest -q
 
   image:
+    needs: qualite
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Construire
+        run: |
+          VERSION=dev
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then VERSION="${GITHUB_REF_NAME#v}"; fi
+          docker build --build-arg APP_VERSION="$VERSION" -t qualicacao:scan .
+      - name: Scanner
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          image-ref: qualicacao:scan
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Garder l'image scannee
+        if: github.ref_type == 'tag'
+        run: docker save qualicacao:scan -o image.tar
+      - if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: image
+          path: image.tar
+
+  publier:
+    needs: image
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: type=raw,value=latest
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-      - uses: aquasecurity/trivy-action@v0.35.0
-        with:
-          image-ref: ${{ steps.meta.outputs.tags }}
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "0"
+      - name: Publier
+        run: |
+          docker load -i image.tar
+          NOM="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}"
+          docker tag qualicacao:scan "$NOM"
+          docker push "$NOM"
