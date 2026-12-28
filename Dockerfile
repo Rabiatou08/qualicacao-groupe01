@@ -1,14 +1,18 @@
+# Étape 1 : installer les dépendances
+FROM python:3.12-slim AS builder
+WORKDIR /app
+COPY requirements.txt .
+RUN python -m venv --without-pip /venv && pip --python /venv/bin/python install --no-cache-dir -r requirements.txt
+
+# Étape 2 : image finale, sans les outils d'installation
 FROM python:3.12-slim
 WORKDIR /app
-
-# Dépendances d'abord : elles restent en cache si seul le code change
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY --from=builder /venv /venv
+ENV PATH="/venv/bin:$PATH"
 RUN useradd --system --uid 10001 appuser
 
 COPY app/ ./app/
 
-# Version donnée au moment de la construction
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION
 
